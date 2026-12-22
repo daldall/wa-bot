@@ -11,3 +11,12 @@ session.data.json
 **.node-persist**
 **_IGNORE_**
 # end managed
+
+.env
+_IGNORE_*
+*.data.json
+logs/
+.node-persist/
+build/
+jadwal.json
+off.flag
