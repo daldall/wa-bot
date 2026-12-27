@@ -1,5 +1,5 @@
 import { Client, create as createWAClient } from "@open-wa/wa-automate";
-import { hapusBold, tambahIdBot } from "./bot/config";
+import { hapusBold, tambahIdBot, tandaiPesanBot } from "./bot/config";
 import { tanganiPesan } from "./bot/handlers";
 import { mulaiProaktif } from "./bot/proaktif";
 import { jalankanJadwal } from "./helpers/jadwal";
@@ -7,23 +7,22 @@ import { logWithColor } from "./utils/logger";
 
 const bootstrap = (client: Client) => {
   // Pastikan semua balasan sendText dan reply bebas dari teks bold
+  // sekaligus ditandai sebagai pesan bot (untuk deteksi balasan manual pemilik)
   const originalSendText = client.sendText.bind(client) as (
     ...args: any[]
   ) => any;
-  client.sendText = ((to: any, content: any, ...rest: any[]) =>
-    originalSendText(
-      to,
-      typeof content === "string" ? hapusBold(content) : content,
-      ...rest
-    )) as typeof client.sendText;
+  client.sendText = ((to: any, content: any, ...rest: any[]) => {
+    const bersih = typeof content === "string" ? hapusBold(content) : content;
+    if (typeof bersih === "string") tandaiPesanBot(String(to), bersih);
+    return originalSendText(to, bersih, ...rest);
+  }) as typeof client.sendText;
 
   const originalReply = client.reply.bind(client) as (...args: any[]) => any;
-  client.reply = ((to: any, content: any, ...rest: any[]) =>
-    originalReply(
-      to,
-      typeof content === "string" ? hapusBold(content) : content,
-      ...rest
-    )) as typeof client.reply;
+  client.reply = ((to: any, content: any, ...rest: any[]) => {
+    const bersih = typeof content === "string" ? hapusBold(content) : content;
+    if (typeof bersih === "string") tandaiPesanBot(String(to), bersih);
+    return originalReply(to, bersih, ...rest);
+  }) as typeof client.reply;
 
   logWithColor.green("BOT SIAP");
   jalankanJadwal(client);

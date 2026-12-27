@@ -60,7 +60,7 @@ _(angka sesuai nomor di daftar)_
 👉 !on = nyalakan lagi
 
 ━━━━━━━━━━━━━━━
-💬 Ketik menu kapan saja untuk melihat ini lagi.`;
+💬 Ketik !menu kapan saja untuk melihat ini lagi (di chat pribadi bisa cukup ketik menu).`;
 
 export const MENU_BOS = `🔒 MENU KHUSUS PEMILIK PT
 
@@ -90,7 +90,7 @@ Kirim di dalam chat/grup target:
 ▪️ Hapus semua catatan chat ini
 👉 !hapuscatatan
 
-▪️ Hapus ingatan 10 chat terakhir
+▪️ Hapus ingatan 14 chat terakhir
 👉 !reset
 
 ━━━━━━━━━━━━━━━
@@ -105,6 +105,13 @@ Kirim di dalam chat/grup target:
 👉 !briefing on
 👉 !briefing off
 
+▪️ Auto-chat santai saat grup sepi (default 30 menit, 08:00–23:50 WIB)
+👉 !autochat (cek status)
+👉 !autochat on
+👉 !autochat off
+👉 !autochat 30 (atur menit, 1–240)
+👉 !autochat jam 08:00-23:50 (atur jam aktif)
+
 ━━━━━━━━━━━━━━━
 ⚙️ 4. KONTROL BOT & PERINTAH CEPAT
 ▪️ !askai pertanyaan = tanya AI langsung
@@ -116,9 +123,16 @@ Kirim di dalam chat/grup target:
 
 ━━━━━━━━━━━━━━━
 🤖 5. FITUR OTOMATIS YANG SUDAH AKTIF
-▪️ Reaksi 👍 / skip otomatis untuk chat penutup singkat
-▪️ Balasan dipecah 2 bubble + status sedang mengetik
-▪️ Sadar jam WIB & membaca agenda jadwal
+▪️ Auto-chat santai saat grup sepi (default 30 menit, 08:00–23:50 WIB)
+▪️ Gabung pesan beruntun (debounce) + centang biru jeda natural
+▪️ Auto-diam 15 menit saat pemilik asli membalas manual (takeover)
+▪️ Pahami & balas voice note (otomatis transkrip)
+▪️ Catat, cek, & batal pengingat langsung lewat chat santai
+▪️ Pemicu alami "pak mansur" & quote-reply otomatis di grup ramai
+▪️ Reaksi emoji variatif (👍 🙏 👌 😂 😄 🤝) / skip otomatis
+▪️ Balasan dipecah 2 bubble + status sedang mengetik bervariasi
+▪️ Sadar suasana waktu WIB & stempel waktu di riwayat chat
+▪️ Follow-up otomatis jika alert klien belum dibalas 2 jam (jam kerja)
 ▪️ Info perusahaan otomatis dibaca dari file info-pt.txt
 ▪️ Catatan penting & alert klien otomatis tercatat
 

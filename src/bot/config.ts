@@ -136,6 +136,10 @@ export interface BotConfig {
   briefingGroupId: string;
   briefingPagi: boolean;
   rekapSore: boolean;
+  autoChatSepi: boolean;
+  autoChatMenit: number;
+  autoChatMulai: string;
+  autoChatSelesai: string;
   terakhirBriefing: string;
   terakhirRekap: string;
 }
@@ -146,6 +150,10 @@ export const botConfig: BotConfig = {
   briefingGroupId: allowedGroups[0] || "",
   briefingPagi: false,
   rekapSore: true,
+  autoChatSepi: true,
+  autoChatMenit: 30,
+  autoChatMulai: "08:00",
+  autoChatSelesai: "23:50",
   terakhirBriefing: "",
   terakhirRekap: "",
   ...muatJson<Partial<BotConfig>>(FILE_CONFIG, {}),
@@ -158,7 +166,7 @@ export const tambahIdBot = (id: unknown) => {
   const raw = String(id || "");
   if (!raw || raw.endsWith("@g.us")) return;
   const bersih = angka(raw);
-  if (bersih) idBot.add(bersih);
+  if (/^\d{7,}$/.test(bersih)) idBot.add(bersih);
 };
 
 // Saklar pemilik (semua klien) dan saklar tiap klien
@@ -169,3 +177,146 @@ export const offKlien = new Set<string>(
     ? JSON.parse(fs.readFileSync(FILE_OFF_KLIEN, "utf8"))
     : []
 );
+
+// ==========================================
+// 4. SUASANA WAKTU WIB, DETEKSI TAKEOVER, & FOLLOW-UP OWNER
+// ==========================================
+export const konteksSuasanaWIB = () => {
+  const { tanggal, jam, hariKerja, label } = infoWaktuWIB();
+  const jamKerja = hariKerja && jam >= "08:00" && jam < "17:00";
+
+  let suasana: string;
+  if (!hariKerja) {
+    suasana =
+      "Akhir pekan. Nada santai dan singkat; kalau urusan kerja berat bilang dicek hari kerja.";
+  } else if (jam >= "05:00" && jam < "11:00") {
+    suasana = "Pagi hari kerja. Segar, sigap, langsung ke inti.";
+  } else if (jam >= "12:00" && jam < "13:00") {
+    suasana = "Jam istirahat siang. Santai, singkat, tidak kaku.";
+  } else if (jam >= "11:00" && jam < "17:00") {
+    suasana = "Jam kerja aktif. Fokus, tegas, dan cepat tanggap.";
+  } else if (jam >= "17:00" && jam < "22:00") {
+    suasana =
+      "Malam di luar jam kerja. Tetap ramah tapi lebih santai dan singkat; urusan teknis/penawaran boleh bilang dicek besok pagi.";
+  } else {
+    suasana =
+      "Larut malam. Sangat singkat dan sopan; kalau bukan darurat bilang dilanjutkan besok pagi.";
+  }
+
+  return { tanggal, jam, hariKerja, jamKerja, label, suasana };
+};
+
+// Lacak pesan keluar dari bot supaya onAnyMessage tidak mengira balasan bot sebagai ketikan manual pemilik
+const normalisasiTeks = (teks: string) =>
+  hapusBold(teks).replace(/\s+/g, " ").trim();
+
+const pesanBotTerkirim = new Map<string, { teks: string; exp: number }[]>();
+
+export const tandaiPesanBot = (chatId: string, teks: string) => {
+  const norm = normalisasiTeks(teks);
+  if (!norm) return;
+  const now = Date.now();
+  const list = (pesanBotTerkirim.get(chatId) ?? []).filter(
+    (p) => p.exp > now
+  );
+  list.push({ teks: norm, exp: now + 45_000 });
+  pesanBotTerkirim.set(chatId, list.slice(-30));
+};
+
+export const adalahPesanBot = (chatId: string, teks: string): boolean => {
+  const norm = normalisasiTeks(teks);
+  if (!norm) return false;
+  const now = Date.now();
+  const list = (pesanBotTerkirim.get(chatId) ?? []).filter(
+    (p) => p.exp > now
+  );
+  const idx = list.findIndex((p) => p.teks === norm);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    pesanBotTerkirim.set(chatId, list);
+    return true;
+  }
+  pesanBotTerkirim.set(chatId, list);
+  return false;
+};
+
+// Cooldown otomatis ketika pemilik asli membalas manual di suatu chat (15 menit)
+export const COOLDOWN_PEMILIK_MS = 15 * 60_000;
+const takeoverSampai = new Map<string, number>();
+
+export const aktifkanTakeoverPemilik = (chatId: string) => {
+  takeoverSampai.set(chatId, Date.now() + COOLDOWN_PEMILIK_MS);
+};
+
+export const hapusTakeoverPemilik = (chatId: string) => {
+  takeoverSampai.delete(chatId);
+};
+
+export const sedangTakeoverPemilik = (chatId: string): boolean => {
+  const batas = takeoverSampai.get(chatId);
+  if (!batas) return false;
+  if (Date.now() >= batas) {
+    takeoverSampai.delete(chatId);
+    return false;
+  }
+  return true;
+};
+
+// Pelacak waktu chat terakhir di tiap grup (untuk auto-chat saat grup sepi)
+const aktivitasTerakhirGrup = new Map<string, number>();
+
+export const catatWaktuChatGrup = (chatId: string, waktu = Date.now()) => {
+  aktivitasTerakhirGrup.set(chatId, waktu);
+};
+
+export const ambilWaktuChatGrup = (chatId: string): number => {
+  if (!aktivitasTerakhirGrup.has(chatId)) {
+    aktivitasTerakhirGrup.set(chatId, Date.now());
+  }
+  return aktivitasTerakhirGrup.get(chatId)!;
+};
+
+// Pengingat ringan ke pemilik kalau alert [PERLU_OWNER] belum dibalas manual setelah 2 jam
+export interface AlertPending {
+  chatId: string;
+  pengirim: string;
+  peran: string;
+  pesan: string;
+  waktu: number;
+  sudahDiingatkan: boolean;
+}
+
+const alertPending = new Map<string, AlertPending>();
+const TUNDA_FOLLOWUP_MS = 2 * 60 * 60_000;
+
+export const catatMenungguOwner = (
+  chatId: string,
+  pengirim: string,
+  peran: string,
+  pesan: string
+) => {
+  alertPending.set(chatId, {
+    chatId,
+    pengirim,
+    peran,
+    pesan: pesan.slice(0, 200),
+    waktu: Date.now(),
+    sudahDiingatkan: false,
+  });
+};
+
+export const selesaikanMenungguOwner = (chatId: string) => {
+  alertPending.delete(chatId);
+};
+
+export const ambilAlertBelumDirespons = (): AlertPending[] => {
+  const now = Date.now();
+  const hasil: AlertPending[] = [];
+  for (const item of alertPending.values()) {
+    if (!item.sudahDiingatkan && now - item.waktu >= TUNDA_FOLLOWUP_MS) {
+      item.sudahDiingatkan = true;
+      hasil.push(item);
+    }
+  }
+  return hasil;
+};

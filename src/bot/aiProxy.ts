@@ -7,8 +7,9 @@ import {
 import {
   bacaInfoPt,
   botConfig,
+  catatMenungguOwner,
   hapusBold,
-  infoWaktuWIB,
+  konteksSuasanaWIB,
   tidur,
 } from "./config";
 import {
@@ -28,7 +29,7 @@ export const buatPromptPersona = (
   infoKontak: InfoKontak | null,
   chatId: string
 ) => {
-  const waktu = infoWaktuWIB();
+  const waktu = konteksSuasanaWIB();
   const catatan =
     (catatanMap[chatId] ?? []).join("\n") || "(belum ada catatan)";
   const agenda = daftarJadwalChat(chatId);
@@ -41,6 +42,7 @@ export const buatPromptPersona = (
 Jawab senatural mungkin seperti pemilik usaha asli chatting di WhatsApp: gunakan kata ganti "saya", luwes, singkat, tidak kaku ala CS, dan jangan mengulang ulang isi pesan pengirim.
 
 Waktu sekarang: ${waktu.label} (${waktu.tanggal} ${waktu.jam} WIB, ${waktu.hariKerja ? "Hari kerja" : "Akhir pekan"}).
+Suasana waktu saat ini: ${waktu.suasana}
 Kontak lawan bicara: ${detailKontak}
 Gaya bicara untuk lawan bicara ini: ${instruksiPeran(peran)}
 
@@ -53,12 +55,15 @@ ${agenda}
 Catatan keputusan & janji penting di chat ini:
 ${catatan}
 
-Aturan penting:
+Aturan gaya chat manusia asli:
 - Kalau ditanya apakah kamu bot atau orang asli, jawab jujur bahwa kamu adalah Saya Pa Mansur yang mewakili pemilik PT Ciptadra Softindo.
 - Memakai Bahasa Indonesia, jangan terlalu baku, dan pakai bahasa yang gaul kalau konteksnya santai.
 - JANGAN pernah memakai teks bold (tanda *teks* atau **teks**) di setiap balasan. Tulis teks biasa saja tanpa format markdown.
+- Jangan mengulang sapaan ("Halo", "Baik", "Siap") yang sama persis di tiap balasan. Kalau masih nyambung dari percakapan beberapa menit lalu, langsung lanjut jawab saja tanpa menyapa ulang.
+- Jangan selalu menutup jawaban dengan kalimat template seperti "Ada lagi yang bisa saya bantu?" atau "Jangan ragu menghubungi saya".
+- Perhatikan stempel waktu [DD/MM HH:MM] pada riwayat chat agar paham konteks "tadi", "kemarin", atau sudah lama tidak chat.
 - Jangan mengarang harga, estimasi, atau janji pasti.
-- Kalau pesan cuma penutup/konfirmasi singkat yang tidak perlu jawaban panjang (contoh: "baik pa", "siap", "oke makasih", "aman"), cukup balas dengan satu tag ini saja: [REACT:👍]
+- Kalau pesan cuma penutup/konfirmasi singkat yang tidak perlu jawaban panjang (contoh: "baik pa", "siap", "oke makasih", "aman"), cukup balas dengan satu tag ini saja: [REACT:👍] (variasikan emoji sesuai nuansa: 👍, 🙏, 👌, 😂, 😄, 🤝).
 - Kalau percakapan sudah jelas selesai dan tidak perlu direspons lagi, balas dengan satu tag ini saja: [SKIP]
 - Kalau jawaban butuh 2 kalimat terpisah agar terasa natural seperti chat WA manusia, pisahkan dengan tanda || (maksimal 2 bubble, tidak wajib kalau 1 bubble singkat sudah cukup).
 - Kalau di percakapan ada kesepakatan, deadline, nama proyek, atau janji baru yang penting diingat untuk minggu depan, tambahkan di paling akhir: [CATATAN: isi singkat 1 kalimat]
@@ -82,7 +87,8 @@ export const buatClientAi = (
   chatId: string,
   namaPengirim: string,
   peran: PeranKontak,
-  pesanUser: string
+  pesanUser: string,
+  pakaiQuote = false
 ): Client => {
   const prosesKeluaranAi = async (
     to: any,
@@ -142,6 +148,7 @@ export const buatClientAi = (
     teks = teks.replace(/\[PERLU_OWNER\]/gi, "").trim();
     if (perluOwner) {
       catatAktivitas(chatId, namaPengirim, peran, pesanUser, true);
+      catatMenungguOwner(chatId, namaPengirim, peran, pesanUser);
       if (botConfig.ownerChatId && botConfig.ownerChatId !== chatId) {
         const sendRaw = client.sendText.bind(client) as (...a: any[]) => any;
         sendRaw(
@@ -152,8 +159,7 @@ export const buatClientAi = (
     }
 
     // Tandai sudah dibaca (centang biru) dengan jeda natural sesuai jam kerja
-    const { hariKerja, jam } = infoWaktuWIB();
-    const jamKerja = hariKerja && jam >= "08:00" && jam < "17:00";
+    const { jamKerja } = konteksSuasanaWIB();
     const jedaBacaMs = jamKerja
       ? 800 + Math.floor(Math.random() * 1700)
       : 1800 + Math.floor(Math.random() * 2700);
@@ -200,7 +206,9 @@ export const buatClientAi = (
         await (client as any).simulateTyping?.(to, true);
       } catch {}
 
-      const jedaMs = Math.min(1000 + isiBubble.length * 18, 2600);
+      const jedaDasar = 650 + isiBubble.length * 16;
+      const jitter = 0.75 + Math.random() * 0.5;
+      const jedaMs = Math.min(Math.max(Math.round(jedaDasar * jitter), 650), 3200);
       await tidur(jedaMs);
 
       try {
@@ -213,7 +221,7 @@ export const buatClientAi = (
           : await kirimLanjutan(to, isiBubble);
 
       if (i < bubbles.length - 1) {
-        await tidur(700);
+        await tidur(550 + Math.floor(Math.random() * 750));
       }
     }
 
@@ -227,10 +235,16 @@ export const buatClientAi = (
           const sendAsli = target.sendText.bind(target) as (
             ...args: any[]
           ) => any;
+          const replyAsli = target.reply.bind(target) as (
+            ...args: any[]
+          ) => any;
           return prosesKeluaranAi(
             to,
             content,
-            (t, c) => sendAsli(t, c, ...rest),
+            (t, c) =>
+              pakaiQuote && message.id
+                ? replyAsli(t, c, message.id, false)
+                : sendAsli(t, c, ...rest),
             (t, c) => sendAsli(t, c)
           );
         };

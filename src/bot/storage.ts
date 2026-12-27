@@ -46,7 +46,7 @@ export const instruksiPeran = (peran: PeranKontak) => {
 // 2. INGATAN PERCAKAPAN (ingatan.json)
 // ==========================================
 const FILE_INGATAN = "ingatan.json";
-const MAKS_INGATAN = 10;
+const MAKS_INGATAN = 14;
 
 const muatIngatan = (): Map<string, string[]> => {
   const raw = muatJson<Record<string, unknown>>(FILE_INGATAN, {});
@@ -62,13 +62,48 @@ export const ingatan = muatIngatan();
 export const simpanIngatan = () =>
   simpanJson(FILE_INGATAN, Object.fromEntries(ingatan));
 
+const stempelWaktuWIB = () => {
+  const { tanggal, jam } = infoWaktuWIB();
+  const [, bl, tg] = tanggal.split("-");
+  return `${tg}/${bl} ${jam}`;
+};
+
 export const ingat = (chatId: string, siapa: string, isi: string) => {
   const bersih = isi.trim();
   if (!bersih) return;
   const daftar = ingatan.get(chatId) ?? [];
-  daftar.push(`${siapa}: ${bersih.slice(0, 1000)}`);
+  daftar.push(`[${stempelWaktuWIB()}] ${siapa}: ${bersih.slice(0, 1000)}`);
   ingatan.set(chatId, daftar.slice(-MAKS_INGATAN));
   simpanIngatan();
+};
+
+export interface PesanRiwayat {
+  role: "user" | "assistant";
+  content: string;
+}
+
+// Konversi ingatan.json menjadi riwayat multi-turn role user/assistant
+// (tetap kompatibel dengan baris lama tanpa timestamp [DD/MM HH:MM])
+export const konversiRiwayatKePesan = (chatId: string): PesanRiwayat[] => {
+  const daftar = ingatan.get(chatId) ?? [];
+  const hasil: PesanRiwayat[] = [];
+
+  for (const baris of daftar) {
+    const cocok = baris.match(/^(?:\[[^\]]+\]\s*)?([^:]+):\s*([\s\S]+)$/);
+    const role: "user" | "assistant" =
+      cocok && cocok[1].trim().toLowerCase() === "bot" ? "assistant" : "user";
+    const teks = role === "assistant" && cocok ? cocok[2].trim() : baris.trim();
+    if (!teks) continue;
+
+    const terakhir = hasil[hasil.length - 1];
+    if (terakhir && terakhir.role === role) {
+      terakhir.content += `\n${teks}`;
+    } else {
+      hasil.push({ role, content: teks });
+    }
+  }
+
+  return hasil;
 };
 
 // ==========================================

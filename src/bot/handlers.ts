@@ -1,6 +1,6 @@
 import fs from "fs";
 import { Client, Message } from "@open-wa/wa-automate";
-import askAi from "../helpers/askAi";
+import { tanyaPersonaAi } from "../helpers/askAi";
 import { bacaFile, bisaDibaca } from "../helpers/bacaFile";
 import { perintahJadwal } from "../helpers/jadwal";
 import { adalahAudio, transkripAudio } from "../helpers/transkripAudio";
@@ -11,14 +11,20 @@ import { buatClientAi, buatPromptPersona } from "./aiProxy";
 import {
   FILE_OFF,
   FILE_OFF_KLIEN,
+  adalahPesanBot,
+  aktifkanTakeoverPemilik,
   allowedChats,
   allowedGroups,
   angka,
   botConfig,
+  catatWaktuChatGrup,
   disabledCommands,
+  hapusTakeoverPemilik,
   idBot,
   jadwalCommands,
   offKlien,
+  sedangTakeoverPemilik,
+  selesaikanMenungguOwner,
   simpanConfig,
   simpanJson,
   tambahIdBot,
@@ -35,6 +41,7 @@ import {
   ingat,
   ingatan,
   kontakMap,
+  konversiRiwayatKePesan,
   simpanIngatan,
   tambahCatatan,
 } from "./storage";
@@ -62,6 +69,7 @@ interface BufferPesan {
 const DEBOUNCE_MS = 2800;
 const MAX_TUNGGU_MS = 8000;
 const bufferPesan = new Map<string, BufferPesan>();
+const pengirimTerakhirGrup = new Map<string, string>();
 
 const prosesBufferAi = async (kunci: string) => {
   const entry = bufferPesan.get(kunci);
@@ -72,28 +80,34 @@ const prosesBufferAi = async (kunci: string) => {
   if (!tanya) return;
 
   try {
-    const riwayat = (ingatan.get(entry.chatId) ?? []).join("\n");
+    const riwayatPesan = konversiRiwayatKePesan(entry.chatId);
     const teksReply = (entry.quoted?.body || entry.quoted?.caption || "").trim();
+    const namaQuoted = entry.quoted
+      ? entry.quoted.fromMe
+        ? "Pa Mansur"
+        : cariKontak(entry.chatId, entry.quoted.author || entry.quoted.from)
+            ?.nama ||
+          entry.quoted.sender?.pushname ||
+          ""
+      : "";
     const konteksReply = teksReply
-      ? `\nPesan yang sedang di-reply: "${teksReply.slice(0, 600)}"\n`
+      ? `\nPesan yang sedang di-reply${namaQuoted ? ` (dari ${namaQuoted})` : ""}: "${teksReply.slice(0, 600)}"\n`
       : "";
 
-    const persona = buatPromptPersona(
+    const systemPrompt = buatPromptPersona(
       entry.peran,
       entry.infoKontak,
       entry.chatId
     );
-    const isi = `${persona}
-
-Riwayat percakapan terakhir:
-${riwayat || "(belum ada riwayat)"}
-${konteksReply}
-Pesan terbaru dari ${entry.namaPengirim}: ${tanya}
-
-Instruksi: Jawab pesan terbaru dengan nyambung ke riwayat percakapan, catatan penting, atau pesan yang di-reply. Jangan gunakan format bold (*teks* atau **teks**) sama sekali.`;
+    const userPrompt = `${konteksReply}${entry.namaPengirim}: ${tanya}`.trim();
 
     ingat(entry.chatId, entry.namaPengirim, tanya);
     catatAktivitas(entry.chatId, entry.namaPengirim, entry.peran, tanya);
+
+    const pengirimKey = String(entry.message.author || entry.message.from);
+    const pakaiQuote =
+      entry.message.isGroupMsg &&
+      pengirimTerakhirGrup.get(entry.chatId) !== pengirimKey;
 
     const clientAi = buatClientAi(
       entry.client,
@@ -101,12 +115,28 @@ Instruksi: Jawab pesan terbaru dengan nyambung ke riwayat percakapan, catatan pe
       entry.chatId,
       entry.namaPengirim,
       entry.peran,
-      tanya
+      tanya,
+      pakaiQuote
     );
-    await askAi(clientAi, { ...entry.message, body: `!askai ${isi}` });
+    await tanyaPersonaAi(
+      clientAi,
+      entry.message.chatId,
+      systemPrompt,
+      userPrompt,
+      riwayatPesan
+    );
   } catch (err) {
     logWithColor.red(`Gagal memproses buffer pesan AI: ${String(err)}`);
   }
+};
+
+const adalahNomorPemilik = (message: Message) => {
+  const pengirim = String(message.author || message.from || "");
+  if (!pengirim) return false;
+  const nomor = angka(pengirim);
+  return allowedChats.some(
+    (id) => id === pengirim || (nomor.length >= 7 && angka(id) === nomor)
+  );
 };
 
 export const tanganiPesan = async (client: Client, message: Message) => {
@@ -119,6 +149,23 @@ export const tanganiPesan = async (client: Client, message: Message) => {
 
   if (message.fromMe) {
     if (audio) return;
+    await tanganiPesanPemilik(client, message, media, teks, cmd, kata);
+    return;
+  }
+
+  // Izinkan nomor pemilik (allowedChats) menjalankan perintah pemilik (!autochat, !menubos, dll.)
+  // dari HP pribadinya (termasuk di dalam grup yang diizinkan)
+  const bolehDiChatIni = message.isGroupMsg
+    ? allowedGroups.includes(message.chatId)
+    : allowedChats.includes(message.from);
+  if (
+    !audio &&
+    bolehDiChatIni &&
+    adalahNomorPemilik(message) &&
+    (teks.trim().startsWith("!") ||
+      ["menu_bos", "menubos"].includes(kata) ||
+      (!message.isGroupMsg && kata === "menu"))
+  ) {
     await tanganiPesanPemilik(client, message, media, teks, cmd, kata);
     return;
   }
@@ -136,30 +183,63 @@ const tanganiPesanPemilik = async (
 ) => {
   if (disabledCommands.includes(cmd)) return;
   const chatIni = String(message.chatId);
-  if (message.author) tambahIdBot(message.author);
-  if (message.from) tambahIdBot(message.from);
+  if (message.fromMe) {
+    if (message.author) tambahIdBot(message.author);
+    if (message.from) tambahIdBot(message.from);
+  }
 
-  // Simpan jawaban bot ke ingatan (menu dan perintah dilewati)
+  // Simpan jawaban bot/pemilik ke ingatan (menu dan perintah dilewati)
   const diizinkan =
     allowedChats.includes(chatIni) || allowedGroups.includes(chatIni);
+  if (message.isGroupMsg && allowedGroups.includes(chatIni)) {
+    catatWaktuChatGrup(chatIni);
+  }
   const adalahMenu =
     teks === MENU || teks === MENU_BOS || teks === MENU_PEMILIK;
+  const dariBot = message.fromMe && adalahPesanBot(chatIni, teks);
+  const polaPesanSistem =
+    /^(!|Balasan otomatis|Ingatan percakapan|Catatan|Kontak|Daftar kontak|Rekap harian|Briefing|Chat ini disetel|Info perlu perhatian|Pengingat|Status auto-chat|Auto-chat)/;
+
   if (
+    message.fromMe &&
     diizinkan &&
     !media &&
     !adalahMenu &&
-    !/^(!|Balasan otomatis|Ingatan percakapan|Catatan|Kontak|Daftar kontak|Rekap harian|Briefing|Chat ini disetel|Info perlu perhatian)/.test(
-      teks
-    )
+    !polaPesanSistem.test(teks)
   ) {
-    ingat(chatIni, "Bot", teks);
+    ingat(chatIni, dariBot ? "Bot" : "Pa Mansur", teks);
+  }
+
+  // Deteksi balasan manual pemilik asli -> bot auto-diam 15 menit di chat ini & selesaikan alert pending
+  if (
+    message.fromMe &&
+    diizinkan &&
+    !dariBot &&
+    !adalahMenu &&
+    !teks.trim().startsWith("!") &&
+    !polaPesanSistem.test(teks)
+  ) {
+    aktifkanTakeoverPemilik(chatIni);
+    selesaikanMenungguOwner(chatIni);
+    logWithColor.green(
+      `Mode manual pemilik aktif di ${chatIni} (bot diam 15 menit).`
+    );
   }
 
   if (kata === "!id") {
     await client.sendText(message.chatId, String(message.chatId));
-  } else if (kata === "!menu" || kata === "!bantuan") {
+  } else if (
+    kata === "!menu" ||
+    kata === "!bantuan" ||
+    (!message.isGroupMsg && kata === "menu")
+  ) {
     await client.sendText(message.chatId, MENU_PEMILIK);
-  } else if (kata === "!menubos" || kata === "!fitur") {
+  } else if (
+    kata === "!menubos" ||
+    kata === "!fitur" ||
+    kata === "menu_bos" ||
+    kata === "menubos"
+  ) {
     await client.sendText(message.chatId, MENU_BOS);
   } else if (kata === "!reset") {
     ingatan.delete(chatIni);
@@ -173,7 +253,9 @@ const tanganiPesanPemilik = async (
     simpanConfig();
     await client.sendText(
       message.chatId,
-      "Chat ini disetel sebagai tujuan rekap harian (17:00 WIB) dan alert pemilik."
+      message.isGroupMsg
+        ? "Chat grup ini disetel sebagai tujuan rekap harian (17:00 WIB) dan alert pemilik. Kalau tidak mau masuk ke grup, jalankan !setowner di chat pribadi Anda."
+        : "Chat ini disetel sebagai tujuan rekap harian (17:00 WIB) dan alert pemilik."
     );
   } else if (kata === "!rekap") {
     const rekap = buatTeksRekap();
@@ -194,6 +276,60 @@ const tanganiPesanPemilik = async (
         ? "Briefing pagi otomatis aktif (Senin–Jumat jam 09:00 WIB)."
         : "Briefing pagi otomatis dimatikan."
     );
+  } else if (cmd.toLowerCase() === "!autochat") {
+    const bagian = teks.trim().split(/\s+/);
+    const arg = (bagian[1] || "").toLowerCase();
+    const labelJam = () =>
+      `${botConfig.autoChatMulai}–${botConfig.autoChatSelesai} WIB`;
+
+    if (arg === "on") {
+      botConfig.autoChatSepi = true;
+      simpanConfig();
+      if (message.isGroupMsg) catatWaktuChatGrup(chatIni);
+      await client.sendText(
+        message.chatId,
+        `Auto-chat grup sepi aktif (setiap ${botConfig.autoChatMenit} menit, jam ${labelJam()}).`
+      );
+    } else if (arg === "off") {
+      botConfig.autoChatSepi = false;
+      simpanConfig();
+      await client.sendText(message.chatId, "Auto-chat grup sepi dimatikan.");
+    } else if (arg === "jam") {
+      const rentang = (bagian[2] || "").replace(/\./g, ":");
+      const cocok = rentang.match(
+        /^([01]?\d|2[0-3]):([0-5]\d)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)$/
+      );
+      if (!cocok) {
+        await client.sendText(
+          message.chatId,
+          "Format jam salah. Contoh: !autochat jam 08:00-23:50"
+        );
+      } else {
+        const [, j1, m1, j2, m2] = cocok;
+        botConfig.autoChatMulai = `${j1.padStart(2, "0")}:${m1}`;
+        botConfig.autoChatSelesai = `${j2.padStart(2, "0")}:${m2}`;
+        simpanConfig();
+        await client.sendText(
+          message.chatId,
+          `Jam aktif auto-chat grup sepi diubah menjadi ${labelJam()}.`
+        );
+      }
+    } else if (/^\d+$/.test(arg)) {
+      const menit = Math.min(240, Math.max(1, Number(arg)));
+      botConfig.autoChatMenit = menit;
+      botConfig.autoChatSepi = true;
+      simpanConfig();
+      if (message.isGroupMsg) catatWaktuChatGrup(chatIni);
+      await client.sendText(
+        message.chatId,
+        `Auto-chat grup sepi aktif setiap ${menit} menit (jam ${labelJam()}).`
+      );
+    } else {
+      await client.sendText(
+        message.chatId,
+        `Status auto-chat grup sepi: ${botConfig.autoChatSepi ? "ON" : "OFF"} (${botConfig.autoChatMenit} menit, jam ${labelJam()}).\nPakai: !autochat on | !autochat off | !autochat 30 | !autochat jam 08:00-23:50`
+      );
+    }
   } else if (cmd.toLowerCase() === "!kontak") {
     const bagian = teks.trim().split(/\s+/);
     const peranInput = (bagian[1] || "").toLowerCase() as PeranKontak;
@@ -255,6 +391,7 @@ const tanganiPesanPemilik = async (
     await client.sendText(message.chatId, "Balasan otomatis mati.");
   } else if (kata === "!on") {
     if (fs.existsSync(FILE_OFF)) fs.unlinkSync(FILE_OFF);
+    hapusTakeoverPemilik(chatIni);
     await client.sendText(message.chatId, "Balasan otomatis nyala.");
   } else if (jadwalCommands.includes(cmd)) {
     await perintahJadwal(client, message);
@@ -279,10 +416,14 @@ const tanganiPesanMasuk = async (
 ) => {
   if (message.isGroupMsg) {
     if (!allowedGroups.includes(message.chatId)) return;
+    catatWaktuChatGrup(String(message.chatId));
   } else if (!allowedChats.includes(message.from)) return;
 
   if (!audio) {
-    if (["menu", "!menu", "!bantuan"].includes(kata)) {
+    if (
+      ["!menu", "!bantuan"].includes(kata) ||
+      (!message.isGroupMsg && kata === "menu")
+    ) {
       await client.sendText(message.chatId, MENU);
       return;
     }
@@ -308,6 +449,46 @@ const tanganiPesanMasuk = async (
   if (fs.existsSync(FILE_OFF)) return;
   if (offKlien.has(message.from)) return;
 
+  const quoted = (message.quotedMsg || (message as any).quotedMsgObj) as
+    | QuotedMsg
+    | undefined;
+
+  const chatId = String(message.chatId);
+  const pengirimKey = String(message.author || message.from);
+  if (message.isGroupMsg) {
+    pengirimTerakhirGrup.set(chatId, pengirimKey);
+  }
+
+  // Jika pemilik asli baru membalas manual di chat ini, catat saja tanpa menyela
+  if (sedangTakeoverPemilik(chatId)) {
+    const infoKontak = cariKontak(chatId, message.author || message.from);
+    const namaPengirim =
+      infoKontak?.nama ||
+      (message.isGroupMsg
+        ? message.sender?.pushname || message.sender?.formattedName || "Anggota"
+        : message.sender?.pushname || "Pengguna");
+    if (!media && !audio && teksAwal.trim()) {
+      ingat(chatId, namaPengirim, teksAwal);
+    }
+    return;
+  }
+
+  const bufferKey = `${chatId}::${pengirimKey}`;
+  const adaBufferAktif = !media && bufferPesan.has(bufferKey);
+
+  // Di grup, voice note hanya ditranskrip bila me-reply atau men-tag bot
+  if (audio && message.isGroupMsg) {
+    const direplyAudio = Boolean(
+      quoted &&
+        (quoted.fromMe ||
+          (quoted.author && idBot.has(angka(quoted.author))) ||
+          (quoted.from && idBot.has(angka(quoted.from))))
+    );
+    const mentionedAudio = (message.mentionedJidList ?? []).map(String);
+    const ditagAudio = mentionedAudio.some((id) => idBot.has(angka(id)));
+    if (!direplyAudio && !ditagAudio && !adaBufferAktif) return;
+  }
+
   let teks = teksAwal;
   if (audio) {
     const transkrip = await transkripAudio(client, message);
@@ -315,16 +496,7 @@ const tanganiPesanMasuk = async (
     teks = transkrip;
   }
 
-  const quoted = (message.quotedMsg || (message as any).quotedMsgObj) as
-    | QuotedMsg
-    | undefined;
-
-  const chatId = String(message.chatId);
-  const pengirimKey = String(message.author || message.from);
-  const bufferKey = `${chatId}::${pengirimKey}`;
-  const adaBufferAktif = !media && bufferPesan.has(bufferKey);
-
-  // Di grup: balas kalau diawali "bot", menyebut "pak mansur"/"pa mansur", me-reply bot, men-tag bot, tag all,
+  // Di grup: balas kalau diawali "bot", menyebut "pak mansur"/"pa mansur", me-reply bot, men-tag bot, @all,
   // atau jika pengirim sedang dalam jeda gabung pesan beruntun (debounce)
   let tanya = teks;
   if (message.isGroupMsg) {
@@ -341,44 +513,25 @@ const tanganiPesanMasuk = async (
     const ditag =
       mentioned.some((id) => idBot.has(angka(id))) ||
       [...idBot].some((id) => teks.includes(`@${id}`));
-    let tagAll =
+    const tagAll =
       /@(all|everyone|semua)\b/i.test(teks) ||
       mentioned.some((id) => /^(all|everyone)$/i.test(angka(id)));
 
-    // Deteksi tag-all yang men-tag seluruh anggota grup lewat mentionedJidList
-    if (
-      !dipanggil &&
-      !sebutMansur &&
-      !direply &&
-      !ditag &&
-      !tagAll &&
-      !adaBufferAktif &&
-      mentioned.length >= 3
-    ) {
-      try {
-        const anggota = await (client as any).getGroupMembersId?.(
-          message.chatId
-        );
-        if (
-          Array.isArray(anggota) &&
-          anggota.length > 0 &&
-          mentioned.length >= anggota.length - 1
-        ) {
-          tagAll = true;
-        }
-      } catch {}
-    }
+    const alasan: string[] = [];
+    if (dipanggil) alasan.push("bot");
+    if (sebutMansur) alasan.push("pak mansur");
+    if (direply) alasan.push("reply");
+    if (ditag) alasan.push("tag");
+    if (tagAll) alasan.push("tag all");
+    if (adaBufferAktif) alasan.push("debounce");
 
-    if (
-      !dipanggil &&
-      !sebutMansur &&
-      !direply &&
-      !ditag &&
-      !tagAll &&
-      !adaBufferAktif
-    ) {
+    if (!alasan.length) {
       return;
     }
+
+    logWithColor.green(
+      `[GRUP] Merespons (${alasan.join(", ")}) dari ${message.sender?.pushname || pengirimKey}: "${teks.slice(0, 80)}"`
+    );
 
     tanya = teks
       .replace(/^bot\b[\s,:]*/i, "")
